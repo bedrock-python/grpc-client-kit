@@ -7,6 +7,8 @@ dead, and no strategy — not even a weighted one pointed straight at it — may
 
 from __future__ import annotations
 
+import asyncio
+
 import pytest
 from grpc_health.v1 import health_pb2, health_pb2_grpc
 
@@ -15,6 +17,7 @@ from grpc_client_kit import (
     GrpcClientConfig,
     LoadBalancingStrategy,
     NoHealthyTargetsError,
+    balancers,
     create_balancer,
 )
 
@@ -32,7 +35,7 @@ from .health_bench import (
     start_checker,
     until_health,
 )
-from .waiting import until
+from .waiting import set_wall_clock_back, until
 
 pytestmark = pytest.mark.usefixtures("fast_health_loop")
 
@@ -134,6 +137,35 @@ async def test__balancer__every_target_not_serving__raises_no_healthy_targets(
 
     # Assert
     assert exc_info.value.targets == targets
+
+
+@pytest.mark.parametrize("strategy", EVERY_STRATEGY)
+async def test__balancer__wall_clock_set_back__drops_a_target_that_stopped_serving(
+    start_health_server: StartHealthServer,
+    make_checker: MakeChecker,
+    monkeypatch: pytest.MonkeyPatch,
+    strategy: LoadBalancingStrategy,
+) -> None:
+    # Arrange
+    live = await start_health_server()
+    failing = await start_health_server()
+    checker = make_checker()
+    await start_checker(checker, [live.target, failing.target])
+    await until_health(checker, live.target, expected=True)
+    await until_health(checker, failing.target, expected=True)
+    balancer = balancer_for(strategy, [live.target, failing.target], heaviest=failing.target, checker=checker)
+    await balancer.select_target()
+
+    # Act
+    set_wall_clock_back(monkeypatch, balancers)
+    failing.servicer.set_status(NOT_SERVING)
+    await until_health(checker, failing.target, expected=False)
+    # Two strategies cache the healthy list for a second; the third has nothing to go stale.
+    await asyncio.sleep(1.1)
+
+    # Assert
+    selected = [await balancer.select_target() for _ in range(20)]
+    assert selected == [live.target] * 20
 
 
 async def test__round_robin__first_pass_still_running__raises_no_healthy_targets(

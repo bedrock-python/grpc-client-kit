@@ -16,11 +16,12 @@ import grpc.aio
 import pytest
 
 from grpc_client_kit import ChannelPool, CircuitBreakerOpenError, CircuitState
+from grpc_client_kit.interceptors import circuit_breaker
 
 from .calls import drive, outcome, trial_in_flight, wait_for_trial
 from .chains import resilience_chain
 from .echo_bench import STREAM, ClientFactory, RunningServer, client_for
-from .waiting import eventually, until_async
+from .waiting import eventually, set_wall_clock_back, until_async
 
 # A call the breaker refuses never touches the network, so it returns orders of magnitude faster than
 # the real round trip it replaced. The bound is loose on purpose; the sharp assertion is that the
@@ -272,3 +273,24 @@ async def test__circuit_breaker__client_cancels_a_half_open_trial__the_trial_slo
     status = await chain.circuit()
     assert status is not None
     assert status["state"] == CircuitState.CLOSED.value
+
+
+async def test__circuit_breaker__wall_clock_set_back_while_open__still_admits_a_trial(
+    echo_server: RunningServer,
+    make_client: ClientFactory,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Arrange
+    control = echo_server.service.unary_unary
+    control.abort_code = grpc.StatusCode.UNAVAILABLE
+    chain = resilience_chain(max_attempts=1, fail_threshold=1, recovery_timeout=_RECOVERY_TIMEOUT)
+    stub = await make_client(chain.interceptors).connect()
+    assert await outcome(stub) == "UNAVAILABLE"
+    control.abort_code = None
+
+    # Act
+    set_wall_clock_back(monkeypatch, circuit_breaker)
+    await asyncio.sleep(_RECOVERY_TIMEOUT * 1.5)
+
+    # Assert
+    assert await stub.echo(b"trial") == b"trial"
