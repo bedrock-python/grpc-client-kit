@@ -47,7 +47,7 @@ class FactorySettings:
     """The settings object `GrpcClientFactory` builds a health-checked, balanced client from."""
 
     targets: list[str]
-    health_checker: HealthSettings = HealthSettings()
+    health_checker: HealthSettings | None = HealthSettings()
     balancer: BalancerSettings = BalancerSettings()
     pool: PoolSettings = PoolSettings()
     target: str | None = None

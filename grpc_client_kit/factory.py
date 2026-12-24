@@ -142,6 +142,11 @@ class GrpcClientFactory:
         # reuse the same interceptor instances, or every create_client would mint a fresh channel
         # identity and a per-request client pattern would open a connection per request.
         self._chains: dict[tuple[str, str], list[grpc.aio.ClientInterceptor]] = {}
+        # Balancers cached per service_name, alongside the chains: a balancer holds the rotation and
+        # the quarantine, and the outlier reporter inside a cached chain is bound to one balancer.
+        # A balancer per client would restart the rotation at the first target with every client,
+        # and never learn about the failures reported to another one.
+        self._balancers: dict[str, LoadBalancer] = {}
         # The registry every client and the owned pool default to: the explicit one, else the
         # settings' own — the shipped settings models carry none, a registry being a runtime object.
         settings_registry = getattr(settings, "metrics_registry", None) if settings else None
@@ -274,7 +279,8 @@ class GrpcClientFactory:
             ValueError: If neither a target nor a list of targets is configured.
         """
         config = self._build_config(target)
-        balancer = self._build_balancer()
+        actual_service_name = service_name or stub_class.__name__
+        balancer = self._balancer_for(actual_service_name)
 
         # Validation: either target or balancer must be available
         if not config.target and not balancer:
@@ -289,7 +295,6 @@ class GrpcClientFactory:
                 "Health checks are NOT running. Traffic may be sent to unhealthy targets."
             )
 
-        actual_service_name = service_name or stub_class.__name__
         metrics_registry = self._resolve_metrics_registry(metrics)
         custom_interceptors = list(interceptors) if interceptors else []
 
@@ -417,6 +422,15 @@ class GrpcClientFactory:
             compression=compression,
             connectivity=connectivity,
         )
+
+    def _balancer_for(self, service_name: str) -> LoadBalancer | None:
+        """Return the balancer shared by every client of one service, building it on first use."""
+        balancer = self._balancers.get(service_name)
+        if balancer is None:
+            balancer = self._build_balancer()
+            if balancer is not None:
+                self._balancers[service_name] = balancer
+        return balancer
 
     def _build_balancer(self) -> LoadBalancer | None:
         """Build LoadBalancer from settings targets and balancer strategy."""
