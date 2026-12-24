@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 from collections.abc import AsyncIterator
 from typing import (
@@ -13,7 +14,14 @@ from typing import (
 
 import grpc.aio
 
-from .base import AsyncClientInterceptor, ClientCall, _spawn_background
+from .base import (
+    AsyncClientInterceptor,
+    ClientCall,
+    _AroundScope,
+    _closing_stream,
+    _finalize_when_done,
+    _spawn_background,
+)
 
 # HAS_TRACING tells whether `opentelemetry-api` (the `tracing` extra) is importable. When it is
 # False, AsyncClientTracingInterceptor degrades to an announced pass-through (see its docstring).
@@ -108,8 +116,8 @@ class AsyncClientTracingInterceptor(AsyncClientInterceptor):
     Note:
         A continuation resolves to a `grpc.aio.Call` when the RPC is *created* and never raises, so
         a layer that treats it as the response closes every span as OK. The span here is closed by
-        `ClientCall.invoke_unary`, which awaits that Call, or by the wrapper around a response
-        stream — the two places where the real status exists.
+        `ClientCall.invoke_unary`, which awaits that Call, or, for a response stream, by its end or
+        by the done callback of the call. Those are the places where the real status exists.
 
     Note:
         This layer implements `base.AsyncClientInterceptor.intercept` rather than the simpler
@@ -236,8 +244,13 @@ class AsyncClientTracingInterceptor(AsyncClientInterceptor):
                 raise
 
         if call.response_streaming:
-            # The span belongs to the stream now and is closed when the stream ends.
-            return self._wrap_stream(result, span)
+            # The span belongs to the stream now and is closed when the stream ends. A caller that
+            # cancels the call may never touch the iterator again, so the call's done callback
+            # closes the span as well; the scope keeps whichever of the two comes first.
+            scope = _AroundScope(self._span_of_stream(span), call.method, pin_context=False)
+            await scope.enter()
+            _finalize_when_done(call.underlying_call, scope)
+            return _closing_stream(scope, result)
 
         if call.request_streaming:
             # `invoke_unary` hands the Call back promptly for streaming requests (awaiting it here
@@ -266,11 +279,11 @@ class AsyncClientTracingInterceptor(AsyncClientInterceptor):
         finally:
             span.end()
 
-    async def _wrap_stream(self, stream: Any, span: Any) -> AsyncIterator[Any]:
-        """Wrap streaming response to maintain span lifecycle."""
+    @contextlib.asynccontextmanager
+    async def _span_of_stream(self, span: Any) -> AsyncIterator[None]:
+        """Hold a span open for the length of a response stream and end it with the outcome."""
         try:
-            async for item in stream:
-                yield item
+            yield
             span.set_status(Status(OtelStatusCode.OK))
         except grpc.aio.AioRpcError as e:
             self._record_exception(span, e)
