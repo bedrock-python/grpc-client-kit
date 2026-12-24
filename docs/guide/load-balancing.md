@@ -59,9 +59,12 @@ prefer backends, not whether to use them.
 
 A target is chosen inside `client.connect()`, which is what `async with client`
 calls. Consecutive blocks therefore land on different backends, and a client
-held for the lifetime of a process still spreads its traffic. Nothing is
-sticky: there is no session affinity, and a retry inside one call stays on the
-channel that call already picked.
+held for the lifetime of a process still spreads its traffic. Clients that one
+factory creates for the same service share a balancer, so a client per request
+continues the rotation and the
+[quarantine](#passive-quarantine-a-failed-call-is-fresher-than-any-probe) where
+the previous one left off. Nothing is sticky: there is no session affinity, and
+a retry inside one call stays on the channel that call already picked.
 
 Because the factory builds
 [one interceptor chain per target](interceptors.md#chains-per-target-or-one-shared-chain),

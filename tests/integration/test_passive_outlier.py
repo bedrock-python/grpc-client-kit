@@ -16,6 +16,7 @@ from grpc_client_kit.interceptors.outlier import AsyncPassiveOutlierInterceptor
 
 from .chains import canonical_chain
 from .echo_bench import EchoStub, RunningServer
+from .factory_bench import FactorySettings, MakeFactory
 
 
 async def test__balanced_client__backend_dies__loses_at_most_one_call_to_it(
@@ -60,3 +61,45 @@ async def test__balanced_client__backend_dies__loses_at_most_one_call_to_it(
     assert failures <= 2, f"passive quarantine did not close the failover window: {failures} failures of 20"
 
     await pool.close_all()
+
+
+async def test__factory__one_client_per_request__spreads_the_calls_over_every_target(
+    echo_server: RunningServer,
+    spare_echo_server: RunningServer,
+    make_factory: MakeFactory,
+) -> None:
+    # Arrange
+    factory = make_factory(FactorySettings(targets=[echo_server.target, spare_echo_server.target], health_checker=None))
+
+    # Act: a fresh client for every call, as a request-scoped dependency would create it.
+    for _ in range(6):
+        stub = await factory.create_client(EchoStub).connect()
+        await stub.echo(b"payload")
+
+    # Assert
+    assert (echo_server.service.unary_unary.calls, spare_echo_server.service.unary_unary.calls) == (3, 3)
+
+
+async def test__factory__one_client_per_request__a_dead_backend_is_quarantined_for_the_next_client(
+    echo_server: RunningServer,
+    spare_echo_server: RunningServer,
+    make_factory: MakeFactory,
+) -> None:
+    # Arrange: both targets served once, then the first of them dies.
+    factory = make_factory(FactorySettings(targets=[echo_server.target, spare_echo_server.target], health_checker=None))
+    for _ in range(2):
+        stub = await factory.create_client(EchoStub).connect()
+        await stub.echo(b"warm")
+    await echo_server.stop()
+
+    # Act
+    failures = 0
+    for _ in range(20):
+        stub = await factory.create_client(EchoStub).connect()
+        try:
+            await stub.echo(b"payload")
+        except grpc.aio.AioRpcError:
+            failures += 1
+
+    # Assert: the call that discovered the outage reported it to the balancer every client uses.
+    assert failures <= 2, f"the quarantine never reached the next client: {failures} failures of 20"
