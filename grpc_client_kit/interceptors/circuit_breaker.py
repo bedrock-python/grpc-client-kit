@@ -60,13 +60,16 @@ class MethodCircuitState:
     Attributes:
         state: Current circuit state.
         failure_count: Consecutive failures recorded while CLOSED.
-        last_failure_time: Unix timestamp of the last recorded failure.
+        last_failure_time: Unix timestamp of the last recorded failure, for whoever reads a snapshot.
+        last_failure_monotonic: The same moment on the monotonic clock. The recovery window is
+            measured on this one, so a wall clock step can neither stretch nor cut it.
         half_open_calls: Trial calls currently in flight while HALF-OPEN.
     """
 
     state: CircuitState = CircuitState.CLOSED
     failure_count: int = 0
     last_failure_time: float = 0.0
+    last_failure_monotonic: float = 0.0
     half_open_calls: int = 0
 
 
@@ -317,7 +320,7 @@ class AsyncCircuitBreakerInterceptor(AsyncAroundClientInterceptor):
         """
         # Await-free on purpose: atomic with respect to the event loop, no lock needed or useful.
         if state.state == CircuitState.OPEN:
-            if time.time() - state.last_failure_time > self._recovery_timeout:
+            if time.monotonic() - state.last_failure_monotonic > self._recovery_timeout:
                 logger.info("Circuit breaker for %s entering HALF-OPEN state", method)
                 state.state = CircuitState.HALF_OPEN
                 state.half_open_calls = 0
@@ -368,6 +371,7 @@ class AsyncCircuitBreakerInterceptor(AsyncAroundClientInterceptor):
         """Record a failed call and potentially transition to OPEN."""
         state.failure_count += 1
         state.last_failure_time = time.time()
+        state.last_failure_monotonic = time.monotonic()
 
         if state.state == CircuitState.HALF_OPEN:
             logger.warning("Circuit breaker for %s OPEN after failure in half-open state", method)

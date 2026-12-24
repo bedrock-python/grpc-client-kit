@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 import random
 import time
 from abc import ABC, abstractmethod
@@ -182,7 +183,8 @@ class RandomLoadBalancer(LoadBalancer):
         """
         super().__init__(targets, health_checker)
         self._healthy_targets: list[str] = []
-        self._last_health_update = 0.0
+        # Monotonic, so that a wall clock set back cannot keep an old healthy list alive.
+        self._last_health_update = -math.inf
         self._health_cache_ttl = 1.0  # 1 second
         self._lock = asyncio.Lock()
 
@@ -195,7 +197,7 @@ class RandomLoadBalancer(LoadBalancer):
 
         # Use cached healthy targets if possible to avoid frequent gathers
         async with self._lock:
-            now = time.time()
+            now = time.monotonic()
             if now - self._last_health_update > self._health_cache_ttl:
                 # Filter healthy targets in parallel
                 health_statuses = await asyncio.gather(
@@ -255,7 +257,8 @@ class WeightedLoadBalancer(LoadBalancer):
         # Health status caching (similar to RandomLoadBalancer)
         self._healthy_targets: list[str] = []
         self._healthy_weights: list[float] = []
-        self._last_health_update = 0.0
+        # Monotonic, so that a wall clock set back cannot keep an old healthy list alive.
+        self._last_health_update = -math.inf
         self._health_cache_ttl = 1.0  # 1 second
         self._lock = asyncio.Lock()
 
@@ -279,7 +282,7 @@ class WeightedLoadBalancer(LoadBalancer):
 
         # Use cached healthy targets if possible
         async with self._lock:
-            now = time.time()
+            now = time.monotonic()
             if now - self._last_health_update > self._health_cache_ttl:
                 # Filter healthy targets and their weights in parallel
                 health_statuses = await asyncio.gather(

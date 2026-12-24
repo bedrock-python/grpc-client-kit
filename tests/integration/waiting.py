@@ -11,6 +11,9 @@ import asyncio
 import gc
 import time
 from collections.abc import Awaitable, Callable
+from types import ModuleType, SimpleNamespace
+
+import pytest
 
 # Gap between two polls: short enough that a wait costs about as much as the event it waits for.
 POLL_INTERVAL = 0.005
@@ -80,3 +83,19 @@ async def eventually(condition: Callable[[], bool], *, timeout: float = COLLECT_
             raise AssertionError(f"condition did not hold within {timeout}s. {message}".strip())
         gc.collect()
         await asyncio.sleep(POLL_INTERVAL)
+
+
+def set_wall_clock_back(monkeypatch: pytest.MonkeyPatch, module: ModuleType, seconds: float = 3600.0) -> None:
+    """Make one module of the kit see a wall clock that was set back, as an NTP step does.
+
+    Only that module's view of `time` changes: gRPC turns timeouts into wall clock deadlines, so a
+    step seen by the whole process would break the calls the test makes. The monotonic clock is
+    left alone, because that is what the operating system promises.
+
+    Args:
+        monkeypatch: The fixture that undoes the step after the test.
+        module: The module whose `time` is replaced.
+        seconds: How far back the clock is set.
+    """
+    clock = SimpleNamespace(time=lambda: time.time() - seconds, monotonic=time.monotonic)
+    monkeypatch.setattr(module, "time", clock)
