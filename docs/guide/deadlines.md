@@ -49,15 +49,16 @@ deadline the caller sent — that is the hop that makes the chain a chain:
 class OrdersServicer(orders_pb2_grpc.OrdersServicer):
     async def Submit(self, request, context):
         left = context.time_remaining()  # None when the caller sent no deadline
-        budget = BudgetContext.create(total_seconds=left) if left else None
+        budget = None if left is None else BudgetContext.create(total_seconds=max(left, 0.001))
         with use_budget(budget):
             return await self._submit.execute(request)
 ```
 
 `use_budget(None)` is a valid call — it installs nothing — so the handler above
-needs no second branch. Note `left` may be `None` (an unbounded caller) and
-`BudgetContext.create` rejects a non-positive total, which is why the guard
-tests the value rather than passing it straight through.
+needs no second branch. Note `left` may be `None` (an unbounded caller) or `0`
+(a deadline that has already passed), and the two must not be confused: a guard
+that only tests for truth would treat a late request as an unbounded one.
+`BudgetContext.create` rejects a non-positive total, hence the `max`.
 
 ## Adding the layer
 
