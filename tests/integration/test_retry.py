@@ -11,15 +11,20 @@ breaker's own refusal, which carries UNAVAILABLE.
 
 from __future__ import annotations
 
+import asyncio
 import time
 
 import grpc
 import grpc.aio
 import pytest
 
+from grpc_client_kit import ObservabilityConfig, RetryConfig, build_interceptors
+
 from .calls import outcome, requests
 from .chains import resilience_chain
 from .echo_bench import STREAM, ClientFactory, RunningServer
+from .recording import RecordingMetrics
+from .waiting import eventually
 
 # Backoff for the test that proves a circuit rejection is not retried: one retry of it would have to
 # sit this out first, which is what makes the timing assertion able to tell the two apart.
@@ -133,6 +138,62 @@ async def test__retry__streaming_response__reissues_the_stream_until_the_server_
     # Assert
     assert items == [b"one", b"two", b"three"]
     assert control.calls == 3
+
+
+async def test__retry__stream_cancelled_during_the_backoff__is_not_restarted(
+    echo_server: RunningServer,
+    make_client: ClientFactory,
+) -> None:
+    # Arrange
+    control = echo_server.service.unary_stream
+    control.mid_stream_abort = grpc.StatusCode.UNAVAILABLE
+    control.mid_stream_after = 1
+    chain = resilience_chain(max_attempts=2, initial_backoff=1.0, retry_streaming=True, idempotent_methods={STREAM})
+    stub = await make_client(chain.interceptors).connect()
+    call = stub.stream(b"go")
+    items: list[bytes] = []
+
+    async def consume() -> None:
+        async for item in call:
+            items.append(item)
+
+    consumer = asyncio.create_task(consume())
+    await eventually(lambda: items == [b"one"], message="the first item never arrived")
+    # The abort follows the item at once; give it time to land, so that the cancel meets the backoff.
+    await asyncio.sleep(0.2)
+
+    # Act
+    cancelled = call.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(consumer, timeout=0.5)
+
+    # Assert
+    assert cancelled
+    assert items == [b"one"]
+    assert control.calls == 1
+    assert await call.code() == grpc.StatusCode.CANCELLED
+
+
+async def test__retry__restartable_stream_cancelled_early__is_recorded_and_balances_inflight(
+    metrics: RecordingMetrics,
+    make_client: ClientFactory,
+) -> None:
+    # Arrange
+    chain = build_interceptors(
+        retry=RetryConfig(retry_streaming=True, idempotent_methods={STREAM}),
+        observability=ObservabilityConfig(logging=False, metrics=True, metrics_registry=metrics),
+    )
+    stub = await make_client(chain).connect()
+    call = stub.stream(b"go")
+
+    # Act
+    async for _ in call:
+        break
+    call.cancel()
+
+    # Assert
+    await eventually(lambda: metrics.total_inflight() == 0, message=f"in-flight left at {metrics.inflight}")
+    assert len(metrics.requests) == 1
 
 
 async def test__retry__circuit_breaker_rejects_the_call__does_not_reissue_it(
