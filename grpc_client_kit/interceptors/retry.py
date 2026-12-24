@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import random
 import time
@@ -200,6 +201,7 @@ class AsyncRetryInterceptor(AsyncClientInterceptor):
         attempt: int,
         code: grpc.StatusCode | None,
         deadline: float | None,
+        cancel_requested: asyncio.Event | None = None,
     ) -> bool:
         """Wait out the backoff for the upcoming attempt.
 
@@ -208,6 +210,7 @@ class AsyncRetryInterceptor(AsyncClientInterceptor):
             attempt: Number of the upcoming attempt (1 is the first retry).
             code: Status code that caused the retry.
             deadline: Monotonic deadline of the whole call, if it has a budget.
+            cancel_requested: Set when the caller cancels the call, which ends the wait early.
 
         Returns:
             True if the retry may proceed, False if the remaining budget cannot cover it.
@@ -239,7 +242,11 @@ class AsyncRetryInterceptor(AsyncClientInterceptor):
             except Exception:
                 logger.exception("on_retry callback failed for %s", method)
 
-        await asyncio.sleep(backoff)
+        if cancel_requested is None:
+            await asyncio.sleep(backoff)
+        else:
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(cancel_requested.wait(), timeout=backoff)
         return True
 
     def _should_retry(self, call: ClientCall, error: grpc.aio.AioRpcError, attempt: int) -> bool:
@@ -333,7 +340,7 @@ class AsyncRetryInterceptor(AsyncClientInterceptor):
         stream: AsyncIterator[Any],
         original_details: Any,
         budget: float | None,
-        surface: _RestartingStreamCall | None = None,
+        surface: _RestartingStreamCall,
     ) -> AsyncIterator[Any]:
         """Yield a response stream, restarting the whole stream on retryable failures.
 
@@ -357,13 +364,16 @@ class AsyncRetryInterceptor(AsyncClientInterceptor):
                     yield item
             except grpc.aio.AioRpcError as error:
                 code = _status_code(error)
-                cancelled = surface is not None and surface.cancelled()
-                if cancelled or code not in self._retryable_codes or attempt + 1 >= self._max_attempts:
+                if surface.cancelled() or code not in self._retryable_codes or attempt + 1 >= self._max_attempts:
                     raise
 
                 attempt += 1
-                if not await self._prepare_retry(call.method, attempt, code, budget):
+                surface.between_attempts = True
+                if not await self._prepare_retry(call.method, attempt, code, budget, surface.cancel_requested):
+                    surface.between_attempts = False
                     raise
+                if surface.cancel_requested.is_set():
+                    raise asyncio.CancelledError from error
 
                 logger.warning(
                     "Restarting stream %s from the beginning (attempt %d after %s): already yielded items repeat",
@@ -376,6 +386,10 @@ class AsyncRetryInterceptor(AsyncClientInterceptor):
 
             call.details = self._with_budget_left(original_details, budget)
             current = await call.invoke_stream()
+            surface.between_attempts = False
+            if surface.cancel_requested.is_set():
+                # Cancelled while the replacement was being issued: it must not outlive the cancel.
+                call.underlying_call.cancel()
 
     def _calculate_backoff(self, attempt: int) -> float:
         """Calculate exponential backoff with jitter."""
@@ -403,9 +417,12 @@ class _RestartingStreamCall(grpc.aio.UnaryStreamCall):  # type: ignore[type-arg]
         """Bind the surface to the call whose attempts it reports on."""
         self._call = call
         self._iterator: AsyncIterator[Any] | None = None
-        self._cancelled = False
         self._finished = False
+        self._cancelled_between_attempts = False
         self._done_callbacks: list[Callable[[Any], None]] = []
+        # Shared with the restarting iterator: it reads the first and maintains the second.
+        self.cancel_requested = asyncio.Event()
+        self.between_attempts = False
 
     def attach(self, iterator: AsyncIterator[Any]) -> None:
         """Hand over the restarting iterator (built after the wrapper, which it consults)."""
@@ -426,12 +443,18 @@ class _RestartingStreamCall(grpc.aio.UnaryStreamCall):  # type: ignore[type-arg]
             async for item in iterator:
                 yield item
         finally:
-            self._finished = True
-            for callback in self._done_callbacks:
-                try:
-                    callback(self)
-                except Exception:
-                    logger.exception("Done callback failed for %s", self._call.method)
+            self._finish()
+
+    def _finish(self) -> None:
+        """Mark the call finished and run its done callbacks, once."""
+        if self._finished:
+            return
+        self._finished = True
+        for callback in self._done_callbacks:
+            try:
+                callback(self)
+            except Exception:
+                logger.exception("Done callback failed for %s", self._call.method)
 
     async def read(self) -> Any:
         """Read one response, EOF once the stream — restarts included — is over."""
@@ -443,14 +466,23 @@ class _RestartingStreamCall(grpc.aio.UnaryStreamCall):  # type: ignore[type-arg]
         return grpc.aio.EOF
 
     def cancel(self) -> bool:
-        """Cancel the attempt on the wire and stop any further restarting."""
-        self._cancelled = True
+        """Cancel the attempt on the wire and stop any further restarting.
+
+        The call is over at this point, iterated or not, so its done callbacks run here: a consumer
+        that stops early never drives the iterator to the end that would run them.
+        """
+        if self._finished:
+            return False
+        self.cancel_requested.set()
+        self._cancelled_between_attempts = self.between_attempts
         current = self._current
-        return bool(current.cancel()) if current is not None else False
+        cancelled = bool(current.cancel()) if current is not None else False
+        self._finish()
+        return cancelled or self._cancelled_between_attempts
 
     def cancelled(self) -> bool:
         """Whether the caller cancelled this call."""
-        if self._cancelled:
+        if self.cancel_requested.is_set():
             return True
         # Duck-typed: an interceptor further in may hand back an object without the Call surface.
         cancelled = getattr(self._current, "cancelled", None)
@@ -481,12 +513,16 @@ class _RestartingStreamCall(grpc.aio.UnaryStreamCall):  # type: ignore[type-arg]
         return await self._current.trailing_metadata()
 
     async def code(self) -> grpc.StatusCode:
-        """Status code of the attempt currently on the wire."""
+        """Status code of the attempt currently on the wire, or CANCELLED if there was none to cancel."""
+        if self._cancelled_between_attempts:
+            return grpc.StatusCode.CANCELLED
         code: grpc.StatusCode = await self._current.code()
         return code
 
     async def details(self) -> str:
         """Status details of the attempt currently on the wire."""
+        if self._cancelled_between_attempts:
+            return "Locally cancelled by application!"
         details: str = await self._current.details()
         return details
 
