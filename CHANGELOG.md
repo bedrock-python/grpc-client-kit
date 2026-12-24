@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.4.1](https://github.com/bedrock-python/grpc-client-kit/compare/grpc-client-kit-v0.4.0...grpc-client-kit-v0.4.1) (2026-12-24)
+
+
+### Bug Fixes
+
+* end the client span of a stream that is cancelled and not drained ([#86](https://github.com/bedrock-python/grpc-client-kit/issues/86)) ([e35141b](https://github.com/bedrock-python/grpc-client-kit/commit/e35141b3fb810cb93e366a5fa653cfc2852ebb61))
+* honour cancel() on a stream the retry layer may restart ([#83](https://github.com/bedrock-python/grpc-client-kit/issues/83)) ([9e228d8](https://github.com/bedrock-python/grpc-client-kit/commit/9e228d8eb08029f53dc3d7b2b8d682ec62fdf5e2))
+* let any answer from the server close a half-open circuit ([#84](https://github.com/bedrock-python/grpc-client-kit/issues/84)) ([3854894](https://github.com/bedrock-python/grpc-client-kit/commit/38548947131017cf941eb3b5b4424bae968acd07))
+* measure the health cache and the breaker's recovery on the monotonic clock ([#87](https://github.com/bedrock-python/grpc-client-kit/issues/87)) ([241b85e](https://github.com/bedrock-python/grpc-client-kit/commit/241b85e3215595dd7c740a79ffcd50b28df456c7))
+* share one balancer between the clients a factory creates for a service ([#82](https://github.com/bedrock-python/grpc-client-kit/issues/82)) ([2c2a48a](https://github.com/bedrock-python/grpc-client-kit/commit/2c2a48a28aa8121ea7215beaf772753543614a36))
+
 ## [0.4.0](https://github.com/bedrock-python/grpc-client-kit/compare/grpc-client-kit-v0.3.0...grpc-client-kit-v0.4.0) (2026-09-14)
 
 
