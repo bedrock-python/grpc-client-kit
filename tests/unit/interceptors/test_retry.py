@@ -400,7 +400,8 @@ async def test__retry__repeated_stream_restarts__do_not_nest_generators() -> Non
 
     # Assert
     assert len(depths) == 5
-    assert len(set(depths)) == 1
+    # On Python 3.12 and 3.13 a restart resumes two frames shallower than the first attempt.
+    assert max(depths) == depths[0]
     # Restarted streams are issued with the remaining budget, like unary retries are.
     assert wire.timeouts[0] == 5.0
     assert wire.timeouts[-1] < 5.0 - 0.1
