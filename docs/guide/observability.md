@@ -223,7 +223,8 @@ A span is red only for statuses that mean something went wrong —
 `NOT_FOUND` leave the span OK with the code recorded as an attribute, so they
 do not inflate error rates in the tracing backend. The span closes when the
 unary response arrives or the response stream ends, never when the call was
-merely created.
+merely created. `call.cancel()` ends a stream too, whether or not it was
+drained, and leaves the span red with the description `Cancelled`.
 
 Without the `[tracing]` extra the interceptor is a documented pass-through:
 calls run untouched, no metadata is added, no span is produced, and the
