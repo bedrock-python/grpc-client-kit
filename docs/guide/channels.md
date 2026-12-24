@@ -170,17 +170,36 @@ class UpstreamSettings:
 | `idle_timeout` | `300.0` | Seconds without active RPCs before gRPC core parks the connection; `0` never parks |
 
 One target can back several identities (different security, options or
-interceptor chains), and the limit applies to each of them separately. A
-single HTTP/2 channel multiplexes concurrent RPCs perfectly well, so raise the
-limit only when you have measured head-of-line blocking.
+interceptor chains), and the limit applies to each of them separately.
+
+**The limit is not a way to spread load.** The pool opens a second channel only
+when every channel it holds is marked unhealthy, so with a healthy backend an
+identity stays at one channel whatever the limit says. A single HTTP/2 channel
+multiplexes concurrent RPCs well, and most clients never need more.
+
+If you have measured that one connection is the bottleneck, for example because
+the server caps concurrent streams, give the clients different identities. An
+option gRPC does not know is enough, and it matters twice: gRPC core also shares
+one connection between channels whose target and options are equal.
+
+```python
+clients = [
+    GrpcClient(
+        stub_class=UsersStub,
+        config=GrpcClientConfig(target="api.internal:50051", options=[("app.connection", i)]),
+        pool=pool,
+    )
+    for i in range(4)
+]
+```
 
 Within one identity the pool cycles through the channels it holds, skipping
 those a health checker has marked down. Two edge cases are decided
 deliberately:
 
-- **Below the limit with nothing healthy**, the pool opens another channel —
-  a fresh connection is the cheapest way to find out whether the backend came
-  back.
+- **Below the limit with nothing healthy**, the pool opens another channel.
+  Its options equal those of the old one, so gRPC core may serve both over the
+  same connection.
 - **At the limit with nothing healthy**, it serves the oldest channel anyway.
   It may have recovered since the last probe, and a stale channel beats no
   channel at all.

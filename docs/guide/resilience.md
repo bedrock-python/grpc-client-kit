@@ -219,7 +219,11 @@ immediately with `CircuitBreakerOpenError` — no network involved. After
 `recovery_timeout` the next call moves it to HALF-OPEN, where at most
 `half_open_max_calls` trial calls run concurrently: one success closes the
 circuit, one failure reopens it. A streaming call holds its trial slot until
-the stream ends, which is also when its verdict is recorded.
+the stream ends, which is also when its verdict is recorded. A trial stream that
+the caller stops reading [without cancelling
+it](interceptors.md#the-chain) never ends on its own unless it has a
+deadline, and until then every other call to the method is refused. Call
+`call.cancel()` when you stop early, and give streams a timeout.
 
 Only failures that say something about the server's health count:
 `UNAVAILABLE`, `DEADLINE_EXCEEDED`, `INTERNAL`, `RESOURCE_EXHAUSTED`,
