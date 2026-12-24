@@ -224,7 +224,8 @@ the stream ends, which is also when its verdict is recorded.
 Only failures that say something about the server's health count:
 `UNAVAILABLE`, `DEADLINE_EXCEEDED`, `INTERNAL`, `RESOURCE_EXHAUSTED`,
 `ABORTED`, `UNKNOWN`, `DATA_LOSS`. Application outcomes such as `NOT_FOUND`
-never trip anything, however many of them there are. Non-gRPC exceptions always
+never trip anything, however many of them there are, and a trial call that ends
+in one closes the circuit: the server answered. Non-gRPC exceptions always
 count; a cancellation counts as nothing, since a caller walking away says
 nothing about the server.
 

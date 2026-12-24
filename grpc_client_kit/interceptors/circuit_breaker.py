@@ -127,6 +127,10 @@ class AsyncCircuitBreakerInterceptor(AsyncAroundClientInterceptor):
         derives from `BaseException`, so it passes this interceptor's handlers untouched and only
         the trial slot it was holding is given back.
 
+    What closes a half-open circuit:
+        Any answer that is not a failure by the list above. A trial that ends in ``NOT_FOUND`` got
+        its answer from a working server, so it closes the circuit just as a response does.
+
     Features:
     - Thread-safe and async-safe implementation.
     - Per-method state isolation.
@@ -199,8 +203,13 @@ class AsyncCircuitBreakerInterceptor(AsyncAroundClientInterceptor):
         try:
             yield
         except grpc.aio.AioRpcError as error:
-            if self._should_record_failure(_error_code(error)):
+            code = _error_code(error)
+            if self._should_record_failure(code):
                 await self._record_failure(call.method, state)
+            elif trial and code not in (None, grpc.StatusCode.CANCELLED):
+                # The trial asked whether the server answers, and it did. Left unrecorded, a method
+                # that keeps answering NOT_FOUND would keep a recovered backend's circuit half-open.
+                await self._record_success(call.method, state)
             raise
         # `asyncio.CancelledError` is a BaseException and so escapes both handlers on purpose: a
         # client that walked away has told us nothing about the health of the server.
@@ -347,7 +356,7 @@ class AsyncCircuitBreakerInterceptor(AsyncAroundClientInterceptor):
 
         A recorded outcome has already reset the counter on its way to CLOSED or OPEN, so the
         decrement only applies while the circuit is still half-open — which is the case when the
-        trial ended in something that was not recorded at all, a cancellation above all.
+        trial ended in something that was not recorded at all: a cancellation.
         """
         if state.state == CircuitState.HALF_OPEN:
             state.half_open_calls = max(0, state.half_open_calls - 1)

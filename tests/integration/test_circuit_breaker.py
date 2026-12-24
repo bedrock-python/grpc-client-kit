@@ -128,6 +128,32 @@ async def test__circuit_breaker__recovery_timeout_elapses__admits_a_trial_that_c
     assert status["failure_count"] == 0
 
 
+async def test__circuit_breaker__trial_answered_with_an_application_status__closes_the_circuit(
+    echo_server: RunningServer,
+    make_client: ClientFactory,
+) -> None:
+    # Arrange
+    control = echo_server.service.unary_unary
+    control.abort_code = grpc.StatusCode.UNAVAILABLE
+    chain = resilience_chain(max_attempts=1, fail_threshold=1, recovery_timeout=_RECOVERY_TIMEOUT)
+    stub = await make_client(chain.interceptors).connect()
+    assert await outcome(stub) == "UNAVAILABLE"
+    # The backend is back, and what it has to say about this request is that there is no such thing.
+    control.abort_code = grpc.StatusCode.NOT_FOUND
+    await asyncio.sleep(_RECOVERY_TIMEOUT * 1.5)
+
+    # Act
+    trial = await outcome(stub)
+    parallel = await asyncio.gather(*(outcome(stub) for _ in range(5)))
+
+    # Assert
+    assert trial == "NOT_FOUND"
+    assert parallel == ["NOT_FOUND"] * 5
+    status = await chain.circuit()
+    assert status is not None
+    assert status["state"] == CircuitState.CLOSED.value
+
+
 async def test__circuit_breaker__one_target_failing__the_healthy_target_keeps_answering(
     echo_server: RunningServer,
     spare_echo_server: RunningServer,
