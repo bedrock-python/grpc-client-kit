@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.5.0](https://github.com/bedrock-python/grpc-client-kit/compare/grpc-client-kit-v0.4.1...grpc-client-kit-v0.5.0) (2026-12-29)
+
+
+### Features
+
+* support Python 3.15 ([#90](https://github.com/bedrock-python/grpc-client-kit/issues/90)) ([1746f10](https://github.com/bedrock-python/grpc-client-kit/commit/1746f102644022ab046a933fc1c8d66891e5375f))
+
 ## [0.4.1](https://github.com/bedrock-python/grpc-client-kit/compare/grpc-client-kit-v0.4.0...grpc-client-kit-v0.4.1) (2026-12-24)
 
 
